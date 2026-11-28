@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { toast } from "sonner";
 import { MusicTrack, Album, Artist } from "@/types/music";
 import { musicService } from "@/services/music.service";
 import { MusicCard } from "@/features/catalog";
@@ -59,27 +60,44 @@ export default function MusicHomePage() {
   const [artists, setArtists] = useState<Artist[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAllCategories, setShowAllCategories] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
+    setLoading(true);
     Promise.all([musicService.getSongs(), musicService.getAlbums(), musicService.getArtists()])
       .then(([songsData, albumsData, artistsData]) => {
-        if (isMounted) {
-          setTracks(songsData);
-          setAlbums(albumsData);
-          setArtists(artistsData);
-          setLoading(false);
+        if (!isMounted) return;
+        setTracks(songsData);
+        setAlbums(albumsData);
+        setArtists(artistsData);
+        setLoading(false);
+        if (songsData.length === 0 && albumsData.length === 0 && artistsData.length === 0) {
+          toast.error("Unable to load catalog from the API.", {
+            action: {
+              label: "Retry",
+              onClick: () => setReloadTick((n) => n + 1),
+            },
+          });
         }
       })
       .catch((err) => {
         console.error("Home page data load error:", err);
-        if (isMounted) setLoading(false);
+        if (isMounted) {
+          setLoading(false);
+          toast.error("Unable to reach the music API.", {
+            action: {
+              label: "Retry",
+              onClick: () => setReloadTick((n) => n + 1),
+            },
+          });
+        }
       });
 
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [reloadTick]);
 
   const featuredTrack = tracks[0] || null;
   const popularTracks = [...tracks]

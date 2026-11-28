@@ -5,6 +5,8 @@ import { MusicTrack, RepeatMode } from "@/types/music";
 import { musicService } from "@/services/music.service";
 import { usePersistedState } from "@/shared/hooks/usePersistedState";
 import { errorField } from "@/lib/errors";
+import { apiFetch } from "@/lib/api/client";
+import { toast } from "sonner";
 
 // Revivers for the two values that must survive a reload.
 const DEFAULT_FAVORITES: string[] = [];
@@ -159,14 +161,15 @@ export function MusicPlayerProvider({ children }: { children: React.ReactNode })
     }
   }, [volume, isMuted]);
 
-  // Record play count on backend
-  const recordPlayCount = useCallback(async (trackId: string) => {
+  // Record play count on backend (fire-and-forget; never blocks playback)
+  const recordPlayCount = useCallback((trackId: string) => {
     if (!trackId) return;
-    try {
-      await fetch(`/api/songs/${trackId}/play`, { method: "PUT" });
-    } catch {
+    void apiFetch(`/api/songs/${encodeURIComponent(trackId)}/play`, {
+      method: "PUT",
+      keepalive: true,
+    }).catch(() => {
       // Non-critical background telemetry
-    }
+    });
   }, []);
 
   // Play track with URL verification and autoplay rejection handling
@@ -352,14 +355,23 @@ export function MusicPlayerProvider({ children }: { children: React.ReactNode })
 
   const toggleFavorite = useCallback(
     (trackId: string) => {
-      setFavorites((prev) =>
-        prev.includes(trackId)
+      let wasFavorite = false;
+      setFavorites((prev) => {
+        wasFavorite = prev.includes(trackId);
+        return wasFavorite
           ? prev.filter((id) => id !== trackId)
-          : [...prev, trackId]
-      );
+          : [...prev, trackId];
+      });
 
-      // Persist to user's MongoDB account
-      musicService.toggleUserFavorite(trackId).catch(() => {});
+      // Persist to user's account; roll back optimistic UI on error
+      musicService.toggleUserFavorite(trackId).catch(() => {
+        setFavorites((prev) => {
+          if (wasFavorite && !prev.includes(trackId)) return [...prev, trackId];
+          if (!wasFavorite && prev.includes(trackId)) return prev.filter((id) => id !== trackId);
+          return prev;
+        });
+        toast.error("Failed to update favorite. Please try again.");
+      });
     },
     [setFavorites]
   );

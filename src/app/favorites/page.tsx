@@ -4,10 +4,10 @@ import React, { useState, useEffect, useMemo } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useAuth } from "@/features/auth";
+import { useClerk } from "@clerk/nextjs";
 import { useMusicPlayer } from "@/features/player";
 import { musicService } from "@/services/music.service";
 import { MusicTrack } from "@/types/music";
-import { signInWithGoogle } from "@/lib/firebase";
 import { errorMessage } from "@/lib/errors";
 import {
   Heart,
@@ -26,7 +26,8 @@ import { TrackListSkeleton } from "@/shared/skeletons";
 import { Reveal } from "@/shared/motion";
 
 export default function FavoritesPage() {
-  const { user, loginWithGoogle, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
+  const clerk = useClerk();
   const {
     favorites,
     toggleFavorite,
@@ -108,11 +109,10 @@ export default function FavoritesPage() {
     setGoogleLoading(true);
     setGoogleError(null);
     try {
-      const idToken = await signInWithGoogle();
-      await loginWithGoogle(idToken);
+      await clerk.openSignIn();
     } catch (err) {
-      console.error("Google sign in error:", err);
-      setGoogleError(errorMessage(err, "Failed to sign in with Google."));
+      console.error("Clerk sign in error:", err);
+      setGoogleError(errorMessage(err, "Failed to open sign in."));
     } finally {
       setGoogleLoading(false);
     }

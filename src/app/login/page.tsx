@@ -3,9 +3,9 @@
 import React, { useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { useClerk } from "@clerk/nextjs";
 import { useAuth } from "@/features/auth";
-import { signInWithGoogle } from "@/lib/firebase";
-import { errorField, errorMessage } from "@/lib/errors";
+import { errorMessage } from "@/lib/errors";
 import { ConfirmationModal } from "@/shared/components/ConfirmationModal";
 import { Reveal } from "@/shared/motion";
 import {
@@ -54,7 +54,8 @@ function GoogleMark() {
 
 export default function LoginPage() {
   const router = useRouter();
-  const { user, loginWithGoogle, loginAsGuest, logout, isAdmin } = useAuth();
+  const clerk = useClerk();
+  const { user, loginAsGuest, logout, isAdmin } = useAuth();
   const [loading, setLoading] = useState(false);
   const [alertInfo, setAlertInfo] = useState<{
     isOpen: boolean;
@@ -63,28 +64,18 @@ export default function LoginPage() {
     type?: "danger" | "warning" | "info" | "success";
   } | null>(null);
 
-  const handleFirebaseGoogleLogin = async () => {
+  const handleClerkSignIn = async () => {
     setLoading(true);
     try {
-      // The ID token is verified server-side before a session is issued.
-      const idToken = await signInWithGoogle();
-      const loggedUser = await loginWithGoogle(idToken);
-
-      if (loggedUser.role === "admin" || loggedUser.role === "superadmin") {
-        router.push("/admin");
-      } else {
-        router.push("/");
-      }
+      await clerk.openSignIn();
     } catch (err) {
-      console.error("Firebase Google Auth error:", err);
-      if (errorField(err, "code") !== "auth/popup-closed-by-user") {
-        setAlertInfo({
-          isOpen: true,
-          title: "Google Sign-In Error",
-          message: errorMessage(err, "Failed to sign in with Google OAuth."),
-          type: "danger",
-        });
-      }
+      console.error("Clerk Auth error:", err);
+      setAlertInfo({
+        isOpen: true,
+        title: "Sign-In Error",
+        message: errorMessage(err, "Failed to open sign-in."),
+        type: "danger",
+      });
     } finally {
       setLoading(false);
     }
@@ -234,13 +225,13 @@ export default function LoginPage() {
           ) : (
             <div className="space-y-4">
               <Button
-                onClick={handleFirebaseGoogleLogin}
+                onClick={handleClerkSignIn}
                 disabled={loading}
                 size="lg"
                 className="h-12 w-full gap-3 rounded-full bg-foreground text-sm font-bold text-background hover:bg-foreground/90"
               >
                 {loading ? <Loader2 className="size-5 animate-spin" /> : <GoogleMark />}
-                <span>Continue with Google</span>
+                <span>Continue with Clerk</span>
               </Button>
 
               <div className="relative">
@@ -262,7 +253,7 @@ export default function LoginPage() {
               </Button>
 
               <p className="text-center text-[11px] leading-relaxed text-muted-foreground">
-                Firebase Google OAuth with server-side RBAC. Guest sessions are read-only and expire
+                Clerk authentication with server-side RBAC. Guest sessions are read-only and expire
                 automatically.
               </p>
             </div>

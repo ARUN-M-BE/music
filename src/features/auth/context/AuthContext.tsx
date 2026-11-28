@@ -1,14 +1,16 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import { useAuth as useClerkAuth, useClerk, useUser } from "@clerk/nextjs";
 import { MusicUser } from "@/types/music";
+import { apiFetch, ApiError } from "@/lib/api/client";
 
 interface AuthContextType {
   user: MusicUser | null;
   isLoading: boolean;
   isAdmin: boolean;
   isSuperAdmin: boolean;
-  /** Exchanges a Firebase ID token for an HttpOnly session cookie. */
+  /** Exchanges a Clerk JWT token for an HttpOnly session cookie. */
   loginWithGoogle: (idToken: string) => Promise<MusicUser>;
   /** Read-only demo session issued by the server. */
   loginAsGuest: () => Promise<MusicUser>;
@@ -20,32 +22,31 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const DEFAULT_AVATAR = "https://cdn-icons-png.flaticon.com/512/149/149071.png";
+export const DEFAULT_AVATAR = "https://cdn-icons-png.flaticon.com/512/149/149071.png";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<MusicUser | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const { isLoaded: clerkLoaded, isSignedIn, getToken } = useClerkAuth();
+  const { user: clerkUser } = useUser();
+  const clerk = useClerk();
+  const syncedClerkIdRef = useRef<string | null>(null);
 
   /**
-   * The session lives in an HttpOnly cookie and is verified by the server.
-   * Nothing security relevant is read from localStorage any more.
+   * The session lives in an HttpOnly cookie verified by the API.
    */
   useEffect(() => {
     let cancelled = false;
 
     const loadSession = async () => {
       try {
-        const response = await fetch("/api/auth/session", {
-          credentials: "same-origin",
+        const data = await apiFetch<{ user?: MusicUser }>("/api/auth/session", {
           cache: "no-store",
         });
-        if (!response.ok) {
-          if (!cancelled) setUser(null);
-          return;
-        }
-        const data = await response.json();
         if (!cancelled && data?.user) {
-          setUser(data.user as MusicUser);
+          setUser(data.user);
+        } else if (!cancelled) {
+          setUser(null);
         }
       } catch {
         if (!cancelled) setUser(null);
@@ -63,40 +64,73 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithGoogle = useCallback(async (idToken: string): Promise<MusicUser> => {
     setIsLoading(true);
     try {
-      const response = await fetch("/api/auth/session", {
+      const data = await apiFetch<{ user?: MusicUser; message?: string }>("/api/auth/session", {
         method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken, clerkToken: idToken }),
       });
 
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data?.user) {
+      if (!data?.user) {
         throw new Error(data?.message || "Sign-in failed");
       }
 
-      const authenticated = data.user as MusicUser;
+      const authenticated = data.user;
       setUser(authenticated);
       return authenticated;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw new Error(err.message || "Sign-in failed");
+      }
+      throw err;
     } finally {
       setIsLoading(false);
     }
   }, []);
 
+  // Automatically exchange Clerk sign-in for an app session cookie
+  useEffect(() => {
+    if (!clerkLoaded || !isSignedIn || !clerkUser) {
+      syncedClerkIdRef.current = null;
+      return;
+    }
+
+    if (user && user.user_id === clerkUser.id) return;
+    if (syncedClerkIdRef.current === clerkUser.id) return;
+
+    syncedClerkIdRef.current = clerkUser.id;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const token = await getToken();
+        if (!token || cancelled) return;
+        await loginWithGoogle(token);
+      } catch {
+        syncedClerkIdRef.current = null;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [clerkLoaded, isSignedIn, clerkUser, user, getToken, loginWithGoogle]);
+
   const loginAsGuest = useCallback(async (): Promise<MusicUser> => {
     setIsLoading(true);
     try {
-      const response = await fetch("/api/auth/guest", {
+      const data = await apiFetch<{ user?: MusicUser; message?: string }>("/api/auth/guest", {
         method: "POST",
-        credentials: "same-origin",
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data?.user) {
+      if (!data?.user) {
         throw new Error(data?.message || "Guest access is unavailable");
       }
-      const guest = data.user as MusicUser;
+      const guest = data.user;
       setUser(guest);
       return guest;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw new Error(err.message || "Guest access is unavailable");
+      }
+      throw err;
     } finally {
       setIsLoading(false);
     }
@@ -108,29 +142,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    syncedClerkIdRef.current = null;
     setUser(null);
-    void fetch("/api/auth/session", {
+    if (isSignedIn) {
+      void clerk.signOut().catch(() => undefined);
+    }
+    void apiFetch("/api/auth/session", {
       method: "DELETE",
-      credentials: "same-origin",
       keepalive: true,
     }).catch(() => undefined);
-  }, []);
+  }, [clerk, isSignedIn]);
 
   const refreshUser = useCallback(async () => {
     try {
-      const response = await fetch("/api/auth/session", {
-        credentials: "same-origin",
+      const data = await apiFetch<{ user?: MusicUser }>("/api/auth/session", {
         cache: "no-store",
       });
-      if (response.status === 401) {
+      if (data?.user) setUser(data.user);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
         setUser(null);
-        return;
       }
-      if (!response.ok) return;
-      const data = await response.json();
-      if (data?.user) setUser(data.user as MusicUser);
-    } catch {
-      // Network hiccup: keep the current state.
     }
   }, []);
 
@@ -163,5 +195,3 @@ export function useAuth() {
   }
   return context;
 }
-
-export { DEFAULT_AVATAR };

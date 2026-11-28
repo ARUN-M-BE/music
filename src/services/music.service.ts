@@ -13,10 +13,16 @@ import {
   UnifiedAlbum,
   UserPlaylist,
 } from "@/types/music";
+import { apiFetch } from "@/lib/api/client";
+
+const BULK_CHUNK_SIZE = 100;
+
+export interface BulkImportResult {
+  count: number;
+  errors?: unknown[];
+}
 
 class MusicService {
-  private baseUrl = "/api";
-
   // High Performance In-Memory Cache (30s TTL)
   private songsCache: { data: MusicTrack[]; timestamp: number } | null = null;
   private albumsCache: { data: Album[]; timestamp: number } | null = null;
@@ -29,10 +35,6 @@ class MusicService {
     this.artistsCache = null;
   }
 
-  private readonly jsonHeaders: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-
   // ================= SONGS =================
   async getSongs(options?: FilterOptions): Promise<MusicTrack[]> {
     const hasFilters =
@@ -41,7 +43,6 @@ class MusicService {
       (options?.language && options.language !== "all") ||
       (options?.sortBy && options.sortBy !== "newest");
 
-    // Return cached immediately if no filters and fresh
     if (!hasFilters && this.songsCache && Date.now() - this.songsCache.timestamp < this.CACHE_TTL_MS) {
       return this.songsCache.data;
     }
@@ -53,10 +54,11 @@ class MusicService {
       if (options?.language && options.language !== "all") params.set("language", options.language);
       if (options?.sortBy) params.set("sortBy", options.sortBy);
 
-      const res = await fetch(`${this.baseUrl}/songs?${params.toString()}`);
-      if (!res.ok) throw new Error("Failed to fetch songs");
-      const data = await res.json();
-      const list = data.songs || data.data || [];
+      const query = params.toString();
+      const data = await apiFetch<{ songs?: MusicTrack[]; data?: MusicTrack[] }>(
+        `/api/songs${query ? `?${query}` : ""}`
+      );
+      const list = data?.songs || data?.data || [];
 
       if (!hasFilters) {
         this.songsCache = { data: list, timestamp: Date.now() };
@@ -71,10 +73,10 @@ class MusicService {
 
   async getSongById(id: string): Promise<MusicTrack | null> {
     try {
-      const res = await fetch(`${this.baseUrl}/songs/${id}`);
-      if (!res.ok) return null;
-      const data = await res.json();
-      return data.song || data.data;
+      const data = await apiFetch<{ song?: MusicTrack; data?: MusicTrack }>(
+        `/api/songs/${encodeURIComponent(id)}`
+      );
+      return data?.song || data?.data || null;
     } catch (err) {
       console.error("MusicService.getSongById error:", err);
       return null;
@@ -83,44 +85,33 @@ class MusicService {
 
   async saveSong(input: CreateSongInput): Promise<MusicTrack> {
     this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/songs`, {
+    const data = await apiFetch<{ song: MusicTrack }>("/api/songs", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || "Failed to save song");
-    }
-    const data = await res.json();
     return data.song;
   }
 
   async updateSong(id: string, input: Partial<CreateSongInput>): Promise<MusicTrack> {
     this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/songs/${id}`, {
+    const data = await apiFetch<{ song: MusicTrack }>(`/api/songs/${encodeURIComponent(id)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || "Failed to update song");
-    }
-    const data = await res.json();
     return data.song;
   }
 
   async deleteSong(id: string, fileId?: string, songId?: string): Promise<boolean> {
     this.invalidateCache();
-    // Purge media files from ImageKit
     if (fileId) await this.deleteMedia(fileId).catch(console.warn);
     if (songId) await this.deleteMedia(songId).catch(console.warn);
 
-    const res = await fetch(`${this.baseUrl}/songs/${id}`, {
-      method: "DELETE",
-    });
-    return res.ok;
+    try {
+      await apiFetch(`/api/songs/${encodeURIComponent(id)}`, { method: "DELETE" });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ================= ALBUMS =================
@@ -130,10 +121,8 @@ class MusicService {
     }
 
     try {
-      const res = await fetch(`${this.baseUrl}/albums`);
-      if (!res.ok) return [];
-      const data = await res.json();
-      const list = data.albums || data.data || [];
+      const data = await apiFetch<{ albums?: Album[]; data?: Album[] }>("/api/albums");
+      const list = data?.albums || data?.data || [];
       this.albumsCache = { data: list, timestamp: Date.now() };
       return list;
     } catch (err) {
@@ -144,33 +133,31 @@ class MusicService {
 
   async saveAlbum(input: CreateAlbumInput): Promise<Album> {
     this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/albums`, {
+    const data = await apiFetch<{ album: Album }>("/api/albums", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw new Error("Failed to create album");
-    const data = await res.json();
     return data.album;
   }
 
   async updateAlbum(id: string, input: Partial<CreateAlbumInput>): Promise<Album> {
     this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/albums/${id}`, {
+    const data = await apiFetch<{ album: Album }>(`/api/albums/${encodeURIComponent(id)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw new Error("Failed to update album");
-    const data = await res.json();
     return data.album;
   }
 
   async deleteAlbum(id: string, fileId?: string): Promise<boolean> {
     this.invalidateCache();
     if (fileId) await this.deleteMedia(fileId).catch(console.warn);
-    const res = await fetch(`${this.baseUrl}/albums/${id}`, { method: "DELETE" });
-    return res.ok;
+    try {
+      await apiFetch(`/api/albums/${encodeURIComponent(id)}`, { method: "DELETE" });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ================= ARTISTS =================
@@ -180,10 +167,8 @@ class MusicService {
     }
 
     try {
-      const res = await fetch(`${this.baseUrl}/artists`);
-      if (!res.ok) return [];
-      const data = await res.json();
-      const list = data.artists || data.data || [];
+      const data = await apiFetch<{ artists?: Artist[]; data?: Artist[] }>("/api/artists");
+      const list = data?.artists || data?.data || [];
       this.artistsCache = { data: list, timestamp: Date.now() };
       return list;
     } catch (err) {
@@ -194,42 +179,38 @@ class MusicService {
 
   async saveArtist(input: CreateArtistInput): Promise<Artist> {
     this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/artists`, {
+    const data = await apiFetch<{ artist: Artist }>("/api/artists", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw new Error("Failed to create artist");
-    const data = await res.json();
     return data.artist;
   }
 
   async updateArtist(id: string, input: Partial<CreateArtistInput>): Promise<Artist> {
     this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/artists/${id}`, {
+    const data = await apiFetch<{ artist: Artist }>(`/api/artists/${encodeURIComponent(id)}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw new Error("Failed to update artist");
-    const data = await res.json();
     return data.artist;
   }
 
   async deleteArtist(id: string, fileId?: string): Promise<boolean> {
     this.invalidateCache();
     if (fileId) await this.deleteMedia(fileId).catch(console.warn);
-    const res = await fetch(`${this.baseUrl}/artists/${id}`, { method: "DELETE" });
-    return res.ok;
+    try {
+      await apiFetch(`/api/artists/${encodeURIComponent(id)}`, { method: "DELETE" });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ================= USERS & RBAC =================
   async getUsers(): Promise<MusicUser[]> {
     try {
-      const res = await fetch(`${this.baseUrl}/users`);
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.users || data.data || [];
+      const data = await apiFetch<{ users?: MusicUser[]; data?: MusicUser[] }>("/api/users");
+      return data?.users || data?.data || [];
     } catch (err) {
       console.error("MusicService.getUsers error:", err);
       return [];
@@ -237,73 +218,44 @@ class MusicService {
   }
 
   async updateUserRole(userId: string, role: "admin" | "member" | "superadmin"): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/users/${encodeURIComponent(userId)}/role`, {
+    await apiFetch(`/api/users/${encodeURIComponent(userId)}/role`, {
       method: "PUT",
-      headers: this.jsonHeaders,
-      credentials: "same-origin",
       body: JSON.stringify({ role }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || "Failed to update user role");
-    }
     return true;
   }
 
   async updateUserStatus(userId: string, status: "approved" | "pending"): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/users/${encodeURIComponent(userId)}/status`, {
+    await apiFetch(`/api/users/${encodeURIComponent(userId)}/status`, {
       method: "PUT",
-      headers: this.jsonHeaders,
-      credentials: "same-origin",
       body: JSON.stringify({ status }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || "Failed to update user status");
-    }
     return true;
   }
 
   async deleteUser(userId: string): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/users/${encodeURIComponent(userId)}`, {
+    await apiFetch(`/api/users/${encodeURIComponent(userId)}`, {
       method: "DELETE",
-      credentials: "same-origin",
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || "Failed to delete user");
-    }
     return true;
   }
 
   // ================= FAVORITES PERSISTENCE =================
   async getUserFavorites(): Promise<string[]> {
     try {
-      const res = await fetch(`${this.baseUrl}/users/favorites`, {
-        credentials: "same-origin",
-      });
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.favorites || [];
+      const data = await apiFetch<{ favorites?: string[] }>("/api/users/favorites");
+      return data?.favorites || [];
     } catch {
       return [];
     }
   }
 
   async toggleUserFavorite(songId: string): Promise<string[]> {
-    try {
-      const res = await fetch(`${this.baseUrl}/users/favorites`, {
-        method: "POST",
-        headers: this.jsonHeaders,
-        credentials: "same-origin",
-        body: JSON.stringify({ songId }),
-      });
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.favorites || [];
-    } catch {
-      return [];
-    }
+    const data = await apiFetch<{ favorites?: string[] }>("/api/users/favorites", {
+      method: "POST",
+      body: JSON.stringify({ songId }),
+    });
+    return data?.favorites || [];
   }
 
   // ================= MEDIA UPLOADS =================
@@ -314,28 +266,25 @@ class MusicService {
     const formData = new FormData();
     formData.append("file", file);
 
-    // Simulate progress if requested
     if (onProgress) {
       onProgress(30);
       setTimeout(() => onProgress(65), 300);
       setTimeout(() => onProgress(90), 600);
     }
 
-    const res = await fetch(`${this.baseUrl}/media/upload`, {
-      method: "POST",
-      body: formData,
-    });
+    const data = await apiFetch<{ songURL?: string; imageURL?: string; url?: string; fileId?: string }>(
+      "/api/media/upload",
+      {
+        method: "POST",
+        body: formData,
+        timeoutMs: 60_000,
+      }
+    );
 
-    if (!res.ok) {
-      const errorMsg = await res.json().catch(() => ({}));
-      throw new Error(errorMsg.message || "Upload failed");
-    }
-
-    const data = await res.json();
     if (onProgress) onProgress(100);
 
     return {
-      url: data.songURL || data.imageURL || data.url,
+      url: data.songURL || data.imageURL || data.url || "",
       fileId: data.fileId || `file_${Date.now()}`,
     };
   }
@@ -343,60 +292,65 @@ class MusicService {
   async deleteMedia(fileId: string): Promise<boolean> {
     if (!fileId) return false;
     try {
-      const res = await fetch(`${this.baseUrl}/media/delete/${encodeURIComponent(fileId)}`, {
+      await apiFetch(`/api/media/delete/${encodeURIComponent(fileId)}`, {
         method: "DELETE",
-        credentials: "same-origin",
       });
-      return res.ok;
+      return true;
     } catch {
       return false;
     }
   }
 
-  // ================= BULK IMPORT =================
-  async bulkImportSongs(songs: any[]): Promise<{ count: number; errors?: any[] }> {
+  // ================= BULK IMPORT (CHUNKED <= 100) =================
+  private async bulkImportChunked<T>(
+    endpoint: string,
+    payloadKey: "songs" | "artists" | "albums",
+    items: T[],
+    onProgress?: (doneBatches: number, totalBatches: number) => void
+  ): Promise<BulkImportResult> {
     this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/songs/bulk`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ songs }),
-    });
+    if (items.length === 0) return { count: 0, errors: [] };
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.message || "Bulk import failed");
+    const totalBatches = Math.ceil(items.length / BULK_CHUNK_SIZE);
+    let totalCount = 0;
+    const allErrors: unknown[] = [];
+
+    for (let i = 0; i < totalBatches; i++) {
+      const chunk = items.slice(i * BULK_CHUNK_SIZE, (i + 1) * BULK_CHUNK_SIZE);
+      const data = await apiFetch<{ count?: number; errors?: unknown[] }>(endpoint, {
+        method: "POST",
+        body: JSON.stringify({ [payloadKey]: chunk }),
+        timeoutMs: 30_000,
+      });
+      totalCount += data?.count || 0;
+      if (Array.isArray(data?.errors) && data.errors.length > 0) {
+        allErrors.push(...data.errors);
+      }
+      onProgress?.(i + 1, totalBatches);
     }
-    return { count: data.count || 0, errors: data.errors };
+
+    return { count: totalCount, errors: allErrors };
   }
 
-  async bulkImportArtists(artists: any[]): Promise<{ count: number; errors?: any[] }> {
-    this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/artists/bulk`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ artists }),
-    });
-
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.message || "Bulk import failed");
-    }
-    return { count: data.count || 0, errors: data.errors };
+  async bulkImportSongs(
+    songs: Record<string, unknown>[],
+    onProgress?: (doneBatches: number, totalBatches: number) => void
+  ): Promise<BulkImportResult> {
+    return this.bulkImportChunked("/api/songs/bulk", "songs", songs, onProgress);
   }
 
-  async bulkImportAlbums(albums: any[]): Promise<{ count: number; errors?: any[] }> {
-    this.invalidateCache();
-    const res = await fetch(`${this.baseUrl}/albums/bulk`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ albums }),
-    });
+  async bulkImportArtists(
+    artists: Record<string, unknown>[],
+    onProgress?: (doneBatches: number, totalBatches: number) => void
+  ): Promise<BulkImportResult> {
+    return this.bulkImportChunked("/api/artists/bulk", "artists", artists, onProgress);
+  }
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.message || "Bulk import failed");
-    }
-    return { count: data.count || 0, errors: data.errors };
+  async bulkImportAlbums(
+    albums: Record<string, unknown>[],
+    onProgress?: (doneBatches: number, totalBatches: number) => void
+  ): Promise<BulkImportResult> {
+    return this.bulkImportChunked("/api/albums/bulk", "albums", albums, onProgress);
   }
 
   // ================= UNIFIED STREAMING & DISCOVERY =================
@@ -405,10 +359,10 @@ class MusicService {
     try {
       const params = new URLSearchParams({ q: query, limit: limit.toString() });
       if (language && language !== "all") params.set("language", language);
-      const res = await fetch(`${this.baseUrl}/music/search?${params.toString()}`);
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.songs || [];
+      const data = await apiFetch<{ songs?: UnifiedSong[] }>(
+        `/api/music/search?${params.toString()}`
+      );
+      return data?.songs || [];
     } catch (err) {
       console.error("MusicService.searchAggregatedMusic error:", err);
       return [];
@@ -419,10 +373,11 @@ class MusicService {
     try {
       const params = new URLSearchParams();
       if (language && language !== "all") params.set("language", language);
-      const res = await fetch(`${this.baseUrl}/music/trending?${params.toString()}`);
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.songs || [];
+      const query = params.toString();
+      const data = await apiFetch<{ songs?: UnifiedSong[] }>(
+        `/api/music/trending${query ? `?${query}` : ""}`
+      );
+      return data?.songs || [];
     } catch (err) {
       console.error("MusicService.getTrendingMusic error:", err);
       return [];
@@ -431,9 +386,10 @@ class MusicService {
 
   async getArtistProfile(idOrName: string): Promise<{ artist: UnifiedArtist; songs: UnifiedSong[] } | null> {
     try {
-      const res = await fetch(`${this.baseUrl}/music/artist/${encodeURIComponent(idOrName)}`);
-      if (!res.ok) return null;
-      const data = await res.json();
+      const data = await apiFetch<{ artist: UnifiedArtist; songs?: UnifiedSong[] }>(
+        `/api/music/artist/${encodeURIComponent(idOrName)}`
+      );
+      if (!data?.artist) return null;
       return { artist: data.artist, songs: data.songs || [] };
     } catch (err) {
       console.error("MusicService.getArtistProfile error:", err);
@@ -443,9 +399,10 @@ class MusicService {
 
   async getAlbumDetails(idOrTitle: string): Promise<{ album: UnifiedAlbum; songs: UnifiedSong[] } | null> {
     try {
-      const res = await fetch(`${this.baseUrl}/music/album/${encodeURIComponent(idOrTitle)}`);
-      if (!res.ok) return null;
-      const data = await res.json();
+      const data = await apiFetch<{ album: UnifiedAlbum; songs?: UnifiedSong[] }>(
+        `/api/music/album/${encodeURIComponent(idOrTitle)}`
+      );
+      if (!data?.album) return null;
       return { album: data.album, songs: data.songs || [] };
     } catch (err) {
       console.error("MusicService.getAlbumDetails error:", err);
@@ -458,12 +415,11 @@ class MusicService {
     try {
       const params = new URLSearchParams();
       if (userId) params.set("userId", userId);
-      const res = await fetch(`${this.baseUrl}/music/playlists?${params.toString()}`, {
-        credentials: "same-origin",
-      });
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data.playlists || [];
+      const query = params.toString();
+      const data = await apiFetch<{ playlists?: UserPlaylist[] }>(
+        `/api/music/playlists${query ? `?${query}` : ""}`
+      );
+      return data?.playlists || [];
     } catch (err) {
       console.error("MusicService.getUserPlaylists error:", err);
       return [];
@@ -478,15 +434,11 @@ class MusicService {
     songs?: UnifiedSong[];
   }): Promise<UserPlaylist | null> {
     try {
-      const res = await fetch(`${this.baseUrl}/music/playlists`, {
+      const json = await apiFetch<{ playlist?: UserPlaylist }>("/api/music/playlists", {
         method: "POST",
-        headers: this.jsonHeaders,
-        credentials: "same-origin",
         body: JSON.stringify(data),
       });
-      if (!res.ok) return null;
-      const json = await res.json();
-      return json.playlist || null;
+      return json?.playlist || null;
     } catch (err) {
       console.error("MusicService.createPlaylist error:", err);
       return null;
@@ -495,15 +447,11 @@ class MusicService {
 
   async updatePlaylist(id: string, updates: Partial<UserPlaylist>): Promise<UserPlaylist | null> {
     try {
-      const res = await fetch(`${this.baseUrl}/music/playlists`, {
+      const json = await apiFetch<{ playlist?: UserPlaylist }>("/api/music/playlists", {
         method: "PUT",
-        headers: this.jsonHeaders,
-        credentials: "same-origin",
         body: JSON.stringify({ id, ...updates }),
       });
-      if (!res.ok) return null;
-      const json = await res.json();
-      return json.playlist || null;
+      return json?.playlist || null;
     } catch (err) {
       console.error("MusicService.updatePlaylist error:", err);
       return null;
@@ -512,11 +460,10 @@ class MusicService {
 
   async deletePlaylist(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${this.baseUrl}/music/playlists?id=${encodeURIComponent(id)}`, {
+      await apiFetch(`/api/music/playlists?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
-        credentials: "same-origin",
       });
-      return res.ok;
+      return true;
     } catch {
       return false;
     }
@@ -544,4 +491,3 @@ class MusicService {
 }
 
 export const musicService = new MusicService();
-

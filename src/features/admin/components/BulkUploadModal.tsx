@@ -47,10 +47,12 @@ export function BulkUploadModal({ isOpen, onClose, onSuccess }: BulkUploadModalP
   const [filterValidOnly, setFilterValidOnly] = useState(false);
 
   const [isImporting, setIsImporting] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [importResult, setImportResult] = useState<{
     success: boolean;
     count: number;
     message: string;
+    errors?: unknown[];
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -111,25 +113,37 @@ export function BulkUploadModal({ isOpen, onClose, onSuccess }: BulkUploadModalP
     if (validItems.length === 0) return;
 
     setIsImporting(true);
+    setBatchProgress(null);
     setImportResult(null);
 
     try {
+      const onProgress = (done: number, total: number) => {
+        setBatchProgress({ done, total });
+      };
+
       let count = 0;
+      let errors: unknown[] = [];
       if (entity === "songs") {
-        const res = await musicService.bulkImportSongs(validItems);
+        const res = await musicService.bulkImportSongs(validItems, onProgress);
         count = res.count;
+        errors = res.errors ?? [];
       } else if (entity === "artists") {
-        const res = await musicService.bulkImportArtists(validItems);
+        const res = await musicService.bulkImportArtists(validItems, onProgress);
         count = res.count;
+        errors = res.errors ?? [];
       } else if (entity === "albums") {
-        const res = await musicService.bulkImportAlbums(validItems);
+        const res = await musicService.bulkImportAlbums(validItems, onProgress);
         count = res.count;
+        errors = res.errors ?? [];
       }
 
       setImportResult({
         success: true,
         count,
-        message: `Successfully imported ${count} ${entity} into the catalog!`,
+        message: `Successfully imported ${count} ${entity} into the catalog!${
+          errors.length > 0 ? ` (${errors.length} row errors)` : ""
+        }`,
+        errors,
       });
       onSuccess();
     } catch (err) {
@@ -140,6 +154,7 @@ export function BulkUploadModal({ isOpen, onClose, onSuccess }: BulkUploadModalP
       });
     } finally {
       setIsImporting(false);
+      setBatchProgress(null);
     }
   };
 
@@ -412,18 +427,29 @@ export function BulkUploadModal({ isOpen, onClose, onSuccess }: BulkUploadModalP
         {/* Import Result Notification */}
         {importResult && (
           <div
-            className={`p-4 rounded-2xl flex items-center gap-3 text-xs font-semibold ${
+            className={`p-4 rounded-2xl space-y-2 text-xs font-semibold ${
               importResult.success
                 ? "bg-success/15 text-success border border-success/30"
                 : "bg-destructive/15 text-destructive border border-destructive/30"
             }`}
           >
-            {importResult.success ? (
-              <CheckCircle2 className="size-5 shrink-0" />
-            ) : (
-              <AlertTriangle className="size-5 shrink-0" />
+            <div className="flex items-center gap-3">
+              {importResult.success ? (
+                <CheckCircle2 className="size-5 shrink-0" />
+              ) : (
+                <AlertTriangle className="size-5 shrink-0" />
+              )}
+              <span>{importResult.message}</span>
+            </div>
+            {importResult.errors && importResult.errors.length > 0 && (
+              <ul className="pl-8 list-disc text-[11px] font-normal text-destructive space-y-0.5 max-h-24 overflow-y-auto">
+                {importResult.errors.slice(0, 10).map((e, idx) => (
+                  <li key={idx}>
+                    {typeof e === "string" ? e : JSON.stringify(e)}
+                  </li>
+                ))}
+              </ul>
             )}
-            <span>{importResult.message}</span>
           </div>
         )}
       </div>
@@ -447,7 +473,11 @@ export function BulkUploadModal({ isOpen, onClose, onSuccess }: BulkUploadModalP
           {isImporting ? (
             <>
               <Loader2 className="size-4 animate-spin text-primary-foreground" />
-              <span>Importing to Catalog...</span>
+              <span>
+                {batchProgress
+                  ? `Importing batch ${batchProgress.done}/${batchProgress.total}...`
+                  : "Importing to Catalog..."}
+              </span>
             </>
           ) : (
             <>

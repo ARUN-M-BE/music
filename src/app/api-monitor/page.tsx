@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useAuth } from "@/features/auth";
+import { apiFetch, ApiError } from "@/lib/api/client";
 import {
   Activity,
   RefreshCw,
@@ -98,27 +99,28 @@ export default function ApiMonitorPage() {
   /**
    * Safe fetch with AbortSignal and strict 4000ms timeout
    */
-  const fetchWithTimeout = async (url: string, signal: AbortSignal, timeoutMs = 4000) => {
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    // Combine component unmount abort with individual request timeout
-    const combinedController = new AbortController();
-
-    const onParentAbort = () => combinedController.abort();
-    const onTimeoutAbort = () => combinedController.abort();
-
-    signal.addEventListener("abort", onParentAbort);
-    timeoutSignal.addEventListener("abort", onTimeoutAbort);
-
+  const fetchWithTimeout = async <T,>(
+    url: string,
+    signal: AbortSignal,
+    timeoutMs = 4000
+  ): Promise<{ ok: boolean; status: number; data: T | null }> => {
     try {
-      const res = await fetch(url, {
-        signal: combinedController.signal,
+      const data = await apiFetch<T>(url, {
+        signal,
         cache: "no-store",
         headers: { "Cache-Control": "no-cache" },
+        timeoutMs,
       });
-      return res;
-    } finally {
-      signal.removeEventListener("abort", onParentAbort);
-      timeoutSignal.removeEventListener("abort", onTimeoutAbort);
+      return { ok: true, status: 200, data };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        return {
+          ok: false,
+          status: err.status,
+          data: (err.body as T) ?? null,
+        };
+      }
+      throw err;
     }
   };
 
@@ -140,22 +142,13 @@ export default function ApiMonitorPage() {
 
       try {
         const [healthRes, intRes, crudRes] = await Promise.allSettled([
-          fetchWithTimeout("/api/health", controller.signal, 4000).then(async (r) => {
-            const data = await r.json().catch(() => null);
-            return { ok: r.ok, status: r.status, data };
-          }),
-          fetchWithTimeout(
+          fetchWithTimeout<HealthData>("/api/health", controller.signal, 4000),
+          fetchWithTimeout<{ integrations?: IntegrationProbe[] }>(
             `/api/integrations/health${isAdmin ? "?probe=1" : ""}`,
             controller.signal,
             4000
-          ).then(async (r) => {
-            const data = await r.json().catch(() => null);
-            return { ok: r.ok, status: r.status, data };
-          }),
-          fetchWithTimeout("/api/health/crud", controller.signal, 4000).then(async (r) => {
-            const data = await r.json().catch(() => null);
-            return { ok: r.ok, status: r.status, data };
-          }),
+          ),
+          fetchWithTimeout<CrudResult>("/api/health/crud", controller.signal, 4000),
         ]);
 
         if (controller.signal.aborted) return;
@@ -221,16 +214,17 @@ export default function ApiMonitorPage() {
     setIsCrudTesting(true);
 
     try {
-      const res = await fetch("/api/health/crud", {
+      const data = await apiFetch<CrudResult>("/api/health/crud", {
         method: "POST",
         cache: "no-store",
-        headers: { "Content-Type": "application/json" },
       });
-      const data = await res.json().catch(() => null);
       if (data) {
         setCrudData(data);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.body && typeof err.body === "object") {
+        setCrudData(err.body as CrudResult);
+      }
       console.error("[api-monitor] Full CRUD test error:", err);
     } finally {
       setIsCrudTesting(false);
@@ -306,12 +300,12 @@ export default function ApiMonitorPage() {
     {
       id: "google-auth",
       category: "Core API",
-      title: "Google OAuth & Firebase",
-      description: "Web API key & project configuration parity.",
+      title: "Clerk Authentication",
+      description: "Publishable key & Clerk session verification parity.",
       status: healthData?.checks?.googleSignIn ? "ok" : "failed",
       note: healthData?.checks?.googleSignIn
         ? "Client & Edge build tokens aligned"
-        : "Missing Firebase credentials",
+        : "Missing Clerk credentials",
     },
     {
       id: "imagekit-media",

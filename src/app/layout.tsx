@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, Sora } from "next/font/google";
+import { ClerkProvider } from "@clerk/nextjs";
 import "./globals.css";
 import { LanguageProvider } from "@/shared/providers/LanguageContext";
 import { AuthProvider, PendingApprovalGate } from "@/features/auth";
@@ -58,8 +59,9 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" dir="ltr" suppressHydrationWarning className={`${display.variable} ${body.variable}`}>
-      <body className="min-h-screen antialiased">
+    <ClerkProvider publishableKey={process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY}>
+      <html lang="en" dir="ltr" suppressHydrationWarning className={`${display.variable} ${body.variable}`}>
+        <body className="min-h-screen antialiased">
         <ThemeProvider>
           <MotionProvider>
             <TooltipProvider delayDuration={200}>
@@ -95,5 +97,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </ThemeProvider>
       </body>
     </html>
+    </ClerkProvider>
   );
 }

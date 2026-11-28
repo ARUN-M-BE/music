@@ -112,6 +112,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NEXT_PUBLIC_API_URL: https://api-dev.arun-m.in/music
         run: |
           echo "🚀 [Deploy Dev] Building OpenNext bundle..."
           npm run build
@@ -120,10 +121,9 @@ jobs:
 
   # =========================================================================
   # STAGE 3: TEST-DEV
-  # Automated live testing against dev.arun-m.in:
-  #   - /api/health    -> must return 200 OK
-  #   - /api/projects  -> must return 200 OK
-  #   - /api/navigation -> must return 200 OK
+  # Automated live testing against dev.arun-m.in + dev Express API:
+  #   - https://dev.arun-m.in/            -> must return 200 OK
+  #   - https://api-dev.arun-m.in/music/api/health -> must return 200 OK
   # If tests FAIL on Dev: Pipeline HALTS. Production is NEVER touched.
   # =========================================================================
   test-dev:
@@ -131,21 +131,22 @@ jobs:
     needs: [deploy-dev]
     runs-on: ubuntu-latest
     steps:
-      - name: Automated Live Testing Against dev.arun-m.in
+      - name: Automated Live Testing Against dev.arun-m.in & api-dev.arun-m.in
         run: |
-          BASE_URL="https://dev.arun-m.in"
-          ENDPOINTS=("/api/health" "/api/projects" "/api/navigation")
+          ENDPOINTS=(
+            "https://dev.arun-m.in/"
+            "https://api-dev.arun-m.in/music/api/health"
+          )
           MAX_RETRIES=8
           SLEEP_SECS=5
 
           echo "========================================================"
-          echo "🧪 [Test Dev] Starting automated live probes against $BASE_URL"
+          echo "🧪 [Test Dev] Starting automated live probes"
           echo "========================================================"
 
           test_endpoint() {
-            local path="$1"
-            local full_url="${BASE_URL}${path}"
-            echo -n "Checking $path ... "
+            local full_url="$1"
+            echo -n "Checking $full_url ... "
 
             for ((i=1; i<=MAX_RETRIES; i++)); do
               STATUS=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 10 "$full_url" || true)
@@ -170,7 +171,7 @@ jobs:
 
           echo "========================================================"
           if [ $FAILED -ne 0 ]; then
-            echo "❌ [Test Dev] LIVE TESTS FAILED ON DEV ($BASE_URL)!"
+            echo "❌ [Test Dev] LIVE TESTS FAILED!"
             echo "🛑 PIPELINE HALTED: Production deployment is BLOCKED to protect live site."
             echo "========================================================"
             exit 1
@@ -219,6 +220,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NEXT_PUBLIC_API_URL: https://api.arun-m.in/music
         run: |
           echo "🚀 [Deploy Prod] Building production OpenNext bundle..."
           npm run build
@@ -236,19 +238,21 @@ jobs:
     steps:
       - name: Live Production Verification Probes
         run: |
-          PROD_URL="https://music.arun-m.in"
-          ENDPOINTS=("/api/health" "/api/songs" "/api/albums")
+          ENDPOINTS=(
+            "https://music.arun-m.in/"
+            "https://api.arun-m.in/music/api/health"
+            "https://api.arun-m.in/music/api/songs"
+          )
           MAX_RETRIES=8
           SLEEP_SECS=5
 
           echo "========================================================"
-          echo "🔍 [Test Prod] Starting post-deployment verification for $PROD_URL"
+          echo "🔍 [Test Prod] Starting post-deployment verification"
           echo "========================================================"
 
           test_prod_endpoint() {
-            local path="$1"
-            local full_url="${PROD_URL}${path}"
-            echo -n "Probing $path ... "
+            local full_url="$1"
+            echo -n "Probing $full_url ... "
 
             for ((i=1; i<=MAX_RETRIES; i++)); do
               STATUS=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 10 "$full_url" || true)
