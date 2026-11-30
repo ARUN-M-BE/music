@@ -2,24 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 
 /**
  * Request proxy (Next 16):
- *  1. Strict security headers (CSP, HSTS, nosniff, frame-ancestors, ...)
- *  2. Server-side gate for /admin via the external API session endpoint
+ * Scoped strictly to `/admin/:path*` so static routes are served directly by
+ * Cloudflare ASSETS with 0 ms Worker CPU time.
  */
 
 const ADMIN_PATH = /^\/admin(?:\/|$)/;
-
-/**
- * Files that must never be reachable over HTTP even if a misconfigured
- * static server or proxy would otherwise serve them from the project root.
- */
-const BLOCKED_PATH =
-  /^\/(?:\.env.*|\.git.*|\.github.*|\.next.*|\.open-next.*|\.wrangler.*|package\.json|package-lock\.json|wrangler\.jsonc|next\.config\.[cm]?[jt]s|open-next\.config\.ts|tsconfig\.json|docker-compose\.yml|vercel\.json|git\.txt|LESSONS\.md)$/i;
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
 
 function getApiOrigin(): string | null {
-  const raw = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
-  if (!raw) return null;
+  if (!API_BASE) return null;
   try {
-    return new URL(raw).origin;
+    return new URL(API_BASE).origin;
   } catch {
     return null;
   }
@@ -30,12 +23,12 @@ function buildCsp(isDev: boolean): string {
     ? `'self' 'unsafe-inline' 'unsafe-eval' https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com`
     : `'self' 'unsafe-inline' https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com`;
 
-  const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
   const configuredOrigin = getApiOrigin();
   const connectSources = [
     "connect-src 'self'",
     "https://api.arun-m.in",
     "https://api-dev.arun-m.in",
+    "https://projectapi-lovat.vercel.app",
     ...(isDev ? ["http://localhost:4000"] : []),
     ...(configuredOrigin ? [configuredOrigin] : []),
     "https://*.clerk.accounts.dev",
@@ -47,8 +40,8 @@ function buildCsp(isDev: boolean): string {
     "https://api.imagekit.io",
   ];
   const uniqueConnectSources = Array.from(new Set(connectSources)).join(" ");
-  const reportUri = apiBase
-    ? `${apiBase}/api/security/csp-report`
+  const reportUri = API_BASE
+    ? `${API_BASE}/api/security/csp-report`
     : "/api/security/csp-report";
 
   return [
@@ -70,8 +63,12 @@ function buildCsp(isDev: boolean): string {
   ].join("; ");
 }
 
+// Precompute once at module load to minimize Worker CPU time per request.
+const DEV_CSP = buildCsp(true);
+const PROD_CSP = buildCsp(false);
+
 function applySecurityHeaders(response: NextResponse, isDev: boolean) {
-  response.headers.set("Content-Security-Policy", buildCsp(isDev));
+  response.headers.set("Content-Security-Policy", isDev ? DEV_CSP : PROD_CSP);
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -94,36 +91,14 @@ export async function proxy(request: NextRequest) {
   const isDev = process.env.NODE_ENV !== "production";
   const { pathname } = request.nextUrl;
 
-  if (BLOCKED_PATH.test(pathname)) {
-    const notFoundResponse = NextResponse.json(
-      { success: false, message: "Not found", code: "not_found" },
-      { status: 404 }
-    );
-    applySecurityHeaders(notFoundResponse, isDev);
-    return notFoundResponse;
-  }
-
-  if (!isDev) {
-    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-    if (forwardedProto === "http") {
-      const secureUrl = new URL(request.url);
-      secureUrl.protocol = "https:";
-      const redirect = NextResponse.redirect(secureUrl, 308);
-      applySecurityHeaders(redirect, isDev);
-      return redirect;
-    }
-  }
-
-  // Admin route gate: forward incoming Cookie header to API session endpoint
   if (ADMIN_PATH.test(pathname)) {
-    const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "").trim().replace(/\/+$/, "");
     let isPrivileged = false;
 
-    if (apiBase) {
+    if (API_BASE) {
       const cookieHeader = request.headers.get("cookie") ?? "";
       if (cookieHeader) {
         try {
-          const sessionRes = await fetch(`${apiBase}/api/auth/session`, {
+          const sessionRes = await fetch(`${API_BASE}/api/auth/session`, {
             headers: {
               Accept: "application/json",
               Cookie: cookieHeader,
@@ -159,7 +134,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico|css|js|map|woff|woff2|ttf|otf)$).*)",
-  ],
+  matcher: ["/admin/:path*"],
 };
